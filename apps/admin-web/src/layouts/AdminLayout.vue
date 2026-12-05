@@ -6,6 +6,7 @@
 import { computed, ref } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import {
+  BadgeCheck,
   Car,
   ClipboardCheck,
   Coins,
@@ -45,6 +46,7 @@ const icons = {
   TrendingUp,
   Car,
   ClipboardCheck,
+  BadgeCheck,
   Route,
   Wallet,
   ShieldCheck,

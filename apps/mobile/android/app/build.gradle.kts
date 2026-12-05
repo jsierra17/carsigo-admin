@@ -43,8 +43,12 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Minify/R8 desactivado: en este entorno de build con memoria
+            // limitada R8 agota el heap. La reduccion de tamano se logra con
+            // arm64-only + tree-shake-icons + assets limpios. Activar en un
+            // equipo con mas RAM si se requiere shrink adicional.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
 
         debug {

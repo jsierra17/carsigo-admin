@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { getDb, toPlainDocs } from '../lib/firebase-admin.js'
-import { requireAuth, requireAdmin } from '../middleware/auth.js'
+import { requireAuth, requireRoles } from '../middleware/auth.js'
 import { readRateLimit } from '../middleware/rate-limit.js'
 
 const router = Router()
@@ -44,7 +44,7 @@ function extractLocation(profile) {
  * Conductores con `driver_profiles.status === 'active'`, enrichidos con los
  * datos del documento `users` correspondiente (name, phone, avatar_url).
  */
-router.get('/nearby', requireAuth, requireAdmin, readRateLimit, async (req, res, next) => {
+router.get('/nearby', requireAuth, requireRoles('driver', 'passenger'), readRateLimit, async (req, res, next) => {
   try {
     const lat = Number.parseFloat(req.query.lat)
     const lng = Number.parseFloat(req.query.lng)

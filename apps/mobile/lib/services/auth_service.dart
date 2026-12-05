@@ -129,9 +129,11 @@ class AuthService {
     }, SetOptions(merge: true));
   }
 
-  /// Crea una solicitud de conductor pendiente de revisión en el panel admin.
-  /// Incluye datos del vehículo y URLs de los documentos subidos a Storage.
-  /// soatUrl puede ir vacío (SOAT opcional en moto).
+  /// Crea una solicitud de conductor pendiente de verificación MANUAL.
+  /// Registro solo texto: los parámetros de URLs de fotos están DEPRECATED
+  /// (se conservan por compatibilidad; por defecto van vacíos).
+  /// La autorización de tratamiento de datos (Ley 1581 de 2012) es obligatoria
+  /// y se registra con fecha y versión.
   Future<void> createDriverApplication({
     required String userId,
     required String fullName,
@@ -143,17 +145,22 @@ class AuthService {
     required String brand,
     required String model,
     required String color,
-    required String cedulaFrenteUrl,
-    required String cedulaReversoUrl,
-    required String propiedadUrl,
-    required String seguroUrl,
-    required String licenciaUrl,
-    required String soatUrl,
+    String birthDate = '',
+    String idIssueDate = '',
+    String address = '',
+    String licenseNumber = '',
+    @Deprecated('Photo flow removed: text-only registration') String cedulaFrenteUrl = '',
+    @Deprecated('Photo flow removed: text-only registration') String cedulaReversoUrl = '',
+    @Deprecated('Photo flow removed: text-only registration') String propiedadUrl = '',
+    @Deprecated('Photo flow removed: text-only registration') String seguroUrl = '',
+    @Deprecated('Photo flow removed: text-only registration') String licenciaUrl = '',
+    @Deprecated('Photo flow removed: text-only registration') String soatUrl = '',
   }) async {
     final docRef = _firestore.collection('driver_applications').doc();
     await docRef.set({
       'user_id': userId,
       'status': 'pending',
+      'verificationStatus': 'pending',
       'name': fullName,
       'full_name': fullName,
       'email': email,
@@ -164,6 +171,15 @@ class AuthService {
       'brand': brand.trim(),
       'model': model.trim(),
       'color': color.trim(),
+      'birth_date': birthDate,
+      'id_issue_date': idIssueDate,
+      'address': address.trim(),
+      'license_number': licenseNumber.trim(),
+      // Legal authorization (Ley 1581 de 2012): required by Firestore rules.
+      'dataAuthorizationAccepted': true,
+      'dataAuthorizationDate': Timestamp.now(),
+      'dataAuthorizationVersion': 'v1',
+      // Deprecated photo fields kept for schema compatibility.
       'cedula_frente_url': cedulaFrenteUrl,
       'cedula_reverso_url': cedulaReversoUrl,
       'propiedad_url': propiedadUrl,
@@ -177,6 +193,7 @@ class AuthService {
   /// Sube un documento del conductor a Storage en
   /// driver_documents/{userId}/{tipo}.jpg y devuelve la URL de descarga.
   /// tipo: cedula_frente | cedula_reverso | propiedad | seguro | licencia | soat
+  @Deprecated('Photo flow removed: text-only registration with manual verification')
   Future<String> uploadDriverDocument({
     required String userId,
     required String tipo,

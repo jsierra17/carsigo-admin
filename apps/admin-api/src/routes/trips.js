@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { getDb, toPlainDocs, Timestamp, GeoPoint } from '../lib/firebase-admin.js'
 import { calculateFare } from '../lib/pricing-engine.js'
-import { requireAuth, requireAdmin } from '../middleware/auth.js'
+import { requireAuth } from '../middleware/auth.js'
 import { readRateLimit, writeRateLimit } from '../middleware/rate-limit.js'
 
 const router = Router()
@@ -16,20 +16,35 @@ const TRIP_STATUSES = ['pending', 'accepted', 'inProgress', 'completed', 'cancel
 /**
  * GET /api/trips
  * Query: status, driver_id, passenger_id, limit (default 50)
+ *
+ * Allows driver, passenger, admin, superadmin.
+ * Filters by role:
+ *  - driver: only trips where driver_id == uid
+ *  - passenger: only trips where passenger_id == uid
+ *  - admin/superadmin: all trips (unless filtered by query)
  */
-router.get('/', requireAuth, requireAdmin, readRateLimit, async (req, res, next) => {
+router.get('/', requireAuth, readRateLimit, async (req, res, next) => {
   try {
-    const { status, driver_id, passenger_id } = req.query
-    const limit = Math.min(Number.parseInt(req.query.limit, 10) || 50, 200)
+    const { status, driver_id, passenger_id, limit } = req.query
+    const lim = Math.min(Number.parseInt(limit, 10) || 50, 200)
 
     const db = getDb()
     let query = db.collection('trips').orderBy('created_at', 'desc')
+
+    // Apply role-based default filter if no explicit driver_id/passenger_id provided
+    const role = req.user.role
+    if (role === 'driver' && !driver_id) {
+      query = query.where('driver_id', '==', req.user.uid)
+    } else if (role === 'passenger' && !passenger_id) {
+      query = query.where('passenger_id', '==', req.user.uid)
+    }
+    // admin/superadmin: no default filter
 
     if (status) query = query.where('status', '==', status)
     if (driver_id) query = query.where('driver_id', '==', driver_id)
     if (passenger_id) query = query.where('passenger_id', '==', passenger_id)
 
-    const snap = await query.limit(limit).get()
+    const snap = await query.limit(lim).get()
     res.json(toPlainDocs(snap))
   } catch (error) {
     next(error)
@@ -40,7 +55,7 @@ router.get('/', requireAuth, requireAdmin, readRateLimit, async (req, res, next)
  * POST /api/trips
  * Crea un viaje pendiente con la tarifa calculada en servidor.
  */
-router.post('/', requireAuth, requireAdmin, writeRateLimit, async (req, res, next) => {
+router.post('/', requireAuth, writeRateLimit, async (req, res, next) => {
   try {
     const {
       passenger_id,
@@ -108,8 +123,11 @@ router.post('/', requireAuth, requireAdmin, writeRateLimit, async (req, res, nex
 
 /**
  * GET /api/trips/:id
+ *
+ * Allows driver (if driver_id matches), passenger (if passenger_id matches),
+ * admin/superadmin (always).
  */
-router.get('/:id', requireAuth, requireAdmin, readRateLimit, async (req, res, next) => {
+router.get('/:id', requireAuth, readRateLimit, async (req, res, next) => {
   try {
     const db = getDb()
     const snap = await db.collection('trips').doc(req.params.id).get()
@@ -117,7 +135,19 @@ router.get('/:id', requireAuth, requireAdmin, readRateLimit, async (req, res, ne
     if (!snap.exists) {
       return res.status(404).json({ error: 'Viaje no encontrado' })
     }
-    res.json({ id: snap.id, ...snap.data() })
+
+    const trip = snap.data()
+    const role = req.user.role
+    const uid = req.user.uid
+
+    if (role === 'driver' && trip.driver_id !== uid) {
+      return res.status(403).json({ error: 'No autorizado para ver este viaje' })
+    }
+    if (role === 'passenger' && trip.passenger_id !== uid) {
+      return res.status(403).json({ error: 'No autorizado para ver este viaje' })
+    }
+
+    res.json({ id: snap.id, ...trip })
   } catch (error) {
     next(error)
   }
@@ -127,7 +157,7 @@ router.get('/:id', requireAuth, requireAdmin, readRateLimit, async (req, res, ne
  * PATCH /api/trips/:id
  * Body: { status?, driver_id?, driver_lat?, driver_lng? }
  */
-router.patch('/:id', requireAuth, requireAdmin, writeRateLimit, async (req, res, next) => {
+router.patch('/:id', requireAuth, writeRateLimit, async (req, res, next) => {
   try {
     const { status, driver_id, driver_lat, driver_lng } = req.body || {}
 
@@ -144,6 +174,31 @@ router.patch('/:id', requireAuth, requireAdmin, writeRateLimit, async (req, res,
     const snap = await ref.get()
     if (!snap.exists) {
       return res.status(404).json({ error: 'Viaje no encontrado' })
+    }
+
+    const trip = snap.data()
+    const role = req.user.role
+    const uid = req.user.uid
+
+    // Autorización por rol y propiedad del viaje
+    let authorized = false
+    if (role === 'admin' || role === 'superadmin') {
+      authorized = true
+    } else if (role === 'driver') {
+      // Conductor: solo viajes asignados a él, o aceptar un viaje pendiente
+      // (driver_id nulo al aceptar lo asigna a su propio uid)
+      if ((!trip.driver_id || trip.driver_id === uid) && (!driver_id || driver_id === uid)) {
+        authorized = true
+      }
+    } else if (role === 'passenger') {
+      // Pasajero: solo sus propios viajes
+      if (trip.passenger_id === uid) {
+        authorized = true
+      }
+    }
+
+    if (!authorized) {
+      return res.status(403).json({ error: 'No autorizado para modificar este viaje' })
     }
 
     const updates = {}

@@ -64,8 +64,208 @@ export async function fetchDoc(collectionName, id) {
   return snap.exists() ? { id: snap.id, ...snap.data() } : null
 }
 
+/**
+ * Esquemas de validación por colección para operaciones de escritura.
+ *
+ * Los esquemas están alineados con los payloads reales que envía el panel
+ * (`services/data.js`) y la Admin API. Solo se declaran como `required` los
+ * campos que SIEMPRE están presentes; el resto se valida por tipo cuando
+ * aparece. Esto evita romper flujos existentes por un esquema demasiado
+ * estricto.
+ *
+ * Convención de `fields`:
+ *  - 'string' | 'number' | 'boolean' | 'object'  → tipo escalar esperado
+ *  - Array de literales                          → enum de valores permitidos
+ */
+const collectionSchemas = {
+  geofences: {
+    // No se exige `required`: el formulario construye { municipality_name,
+    // slug, boundaries, boundary, rings, is_active, base_multiplier } y puede
+    // variar según la zona.
+    fields: {
+      municipality_name: 'string',
+      slug: 'string',
+      is_active: 'boolean',
+      base_multiplier: 'number',
+    },
+  },
+  rate_cards: {
+    // `createCard` hace `{ ...payload, is_active: true }`; el payload lo arma
+    // el formulario de tarifas y puede incluir campos variables.
+    fields: {
+      zone_id: 'string',
+      is_active: 'boolean',
+      currency: 'string',
+    },
+  },
+  rate_schedules: {
+    fields: {
+      zone_id: 'string',
+      vehicle_type: 'string',
+      day_type: 'string',
+      shift_start: 'string',
+      is_active: 'boolean',
+      currency: 'string',
+    },
+  },
+  dynamic_pricing_rules: {
+    fields: {
+      zone_id: 'string',
+      is_active: 'boolean',
+      currency: 'string',
+    },
+  },
+  driver_profiles: {
+    // `setDocWithId('driver_profiles', uid, {...})` siempre trae user_id,
+    // vehicle_type y status.
+    required: ['user_id', 'vehicle_type', 'status'],
+    fields: {
+      user_id: 'string',
+      vehicle_type: 'string',
+      plate: 'string',
+      status: 'string',
+      is_available: 'boolean',
+      last_lat: 'number',
+      last_lng: 'number',
+    },
+  },
+  settlements: {
+    // `performSettlement` crea { total_amount, drivers_involved, volume_base,
+    // reference, status }.
+    fields: {
+      total_amount: 'number',
+      drivers_involved: 'number',
+      volume_base: 'number',
+      reference: 'string',
+      status: 'string',
+      currency: 'string',
+    },
+  },
+  trips: {
+    required: ['passenger_id', 'vehicle_type'],
+    fields: {
+      passenger_id: 'string',
+      driver_id: 'string',
+      vehicle_type: 'string',
+      pickup_lat: 'number',
+      pickup_lng: 'number',
+      dropoff_lat: 'number',
+      dropoff_lng: 'number',
+      distance_km: 'number',
+      duration_min: 'number',
+      status: ['pending', 'accepted', 'inProgress', 'completed', 'cancelled'],
+      fare_amount: 'number',
+      commission_amount: 'number',
+    },
+  },
+  users: {
+    fields: {
+      email: 'string',
+      name: 'string',
+      full_name: 'string',
+      phone: 'string',
+      role: ['admin', 'superadmin', 'driver', 'passenger'],
+      status: 'string',
+    },
+  },
+  driver_applications: {
+    fields: {
+      user_id: 'string',
+      full_name: 'string',
+      document_type: 'string',
+      document_number: 'string',
+      license_number: 'string',
+      license_expiry: 'string',
+      vehicle_type: 'string',
+      status: 'string',
+      verificationStatus: 'string',
+      verifiedAt: 'object',
+      verifiedBy: 'string',
+    },
+  },
+  wallets: {
+    fields: {
+      user_id: 'string',
+      balance: 'number',
+      currency: 'string',
+    },
+  },
+}
+
+/**
+ * Determina si un valor cumple el tipo esperado de un campo de esquema.
+ * Soporta tipos escalares ('string'|'number'|'boolean'|'object') y enums
+ * (array de literales).
+ */
+function matchesFieldType(value, expected) {
+  if (Array.isArray(expected)) {
+    // Enum: el valor debe ser uno de los literales declarados.
+    return expected.includes(value)
+  }
+  switch (expected) {
+    case 'string':
+      return typeof value === 'string'
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value)
+    case 'boolean':
+      return typeof value === 'boolean'
+    case 'object':
+      return typeof value === 'object' && value !== null
+    default:
+      // Tipo no reconocido: no bloquear.
+      return true
+  }
+}
+
+/**
+ * Valida `data` contra el esquema de la colección indicada.
+ *
+ * - Si la colección no tiene esquema declarado, la operación se permite
+ *   (comportamiento histórico).
+ * - Falla (lanza Error) si falta un campo `required` o si un campo presente
+ *   no coincide con el tipo/enum declarado.
+ *
+ * @param {string} collectionName
+ * @param {object} data
+ */
+function validateData(collectionName, data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('Datos inválidos: se espera un objeto')
+  }
+
+  const schema = collectionSchemas[collectionName]
+  if (!schema) return true
+
+  for (const field of schema.required || []) {
+    if (!(field in data) || data[field] === undefined || data[field] === null) {
+      throw new Error(
+        `Falta campo requerido '${field}' para la colección '${collectionName}'`,
+      )
+    }
+  }
+
+  for (const [field, expected] of Object.entries(schema.fields || {})) {
+    if (!(field in data) || data[field] === undefined || data[field] === null) {
+      continue
+    }
+    if (!matchesFieldType(data[field], expected)) {
+      const expectedLabel = Array.isArray(expected)
+        ? `uno de [${expected.join(', ')}]`
+        : expected
+      throw new Error(
+        `Campo '${field}' inválido en '${collectionName}': se esperaba ${expectedLabel} y se recibió ${JSON.stringify(
+          data[field],
+        )}`,
+      )
+    }
+  }
+
+  return true
+}
+
 /** Crea un documento con id autogenerado. */
 export async function createDoc(collectionName, data) {
+  validateData(collectionName, data)
   const ref = await addDoc(collection(db, collectionName), {
     ...data,
     created_at: serverTimestamp(),
@@ -75,6 +275,7 @@ export async function createDoc(collectionName, data) {
 
 /** Crea un documento con id explícito. */
 export async function setDocWithId(collectionName, id, data) {
+  validateData(collectionName, data)
   const ref = doc(db, collectionName, id)
   await setDoc(ref, { ...data, created_at: serverTimestamp() })
   return id

@@ -68,6 +68,12 @@ const routes = [
         meta: { title: 'Solicitudes', icon: 'ClipboardCheck' },
       },
       {
+        path: 'verificaciones',
+        name: 'verificaciones',
+        component: () => import('../views/VerificacionesView.vue'),
+        meta: { title: 'Verificaciones', icon: 'BadgeCheck' },
+      },
+      {
         path: 'viajes',
         name: 'viajes',
         component: () => import('../views/ViajesView.vue'),

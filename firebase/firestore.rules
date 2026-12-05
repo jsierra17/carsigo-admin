@@ -78,21 +78,66 @@ service cloud.firestore {
     }
 
     // ── driver_applications ─────────────────────────────────
-    // El postulante crea y lee la suya (pendiente); decisiones: admin vía
-    // Admin SDK.
+    // Verificación MANUAL de identidad y antecedentes (páginas públicas del
+    // Estado colombiano). El postulante crea y edita SUS datos personales;
+    // la decisión (status) y los campos de verificación
+    // (verificationStatus / verificationNotes / verifiedAt / verifiedBy)
+    // solo los cambia el admin (custom claim role admin/superadmin).
+    // Los campos *_url de fotos están DEPRECATED (registro solo texto) pero
+    // se siguen permitiendo por compatibilidad con documentos antiguos.
     match /driver_applications/{id} {
       allow read: if isSignedIn() && (resource.data.user_id == request.auth.uid || isAdmin());
-      allow create: if isSignedIn() &&
+      allow create: if isAdmin() ||
+        (isSignedIn() &&
         request.resource.data.user_id == request.auth.uid &&
         request.resource.data.status == 'pending' &&
+        request.resource.data.verificationStatus == 'pending' &&
+        // Autorización legal de tratamiento de datos (Ley 1581 de 2012):
+        // sin checkbox marcado no se puede crear la postulación.
+        request.resource.data.dataAuthorizationAccepted == true &&
         request.resource.data.keys().hasOnly([
           'user_id', 'status', 'name', 'full_name', 'email', 'phone',
           'id_number', 'vehicle_type', 'plate', 'brand', 'model', 'color',
+          'birth_date', 'id_issue_date', 'address', 'license_number',
+          'dataAuthorizationAccepted', 'dataAuthorizationDate', 'dataAuthorizationVersion',
+          'verificationStatus',
+          // Deprecated (flujo antiguo de fotos):
           'cedula_frente_url', 'cedula_reverso_url', 'propiedad_url',
           'seguro_url', 'licencia_url', 'soat_url', 'created_at'
-        ]);
-      allow update: if isAdmin() &&
-        request.resource.data.status in ['pending', 'approved', 'rejected'];
+        ]) &&
+        (!('name' in request.resource.data) ||
+          (request.resource.data.name is string && request.resource.data.name.size() <= 120)) &&
+        (!('full_name' in request.resource.data) ||
+          (request.resource.data.full_name is string && request.resource.data.full_name.size() <= 120)) &&
+        (!('email' in request.resource.data) ||
+          (request.resource.data.email is string && request.resource.data.email.size() <= 200)) &&
+        (!('phone' in request.resource.data) ||
+          (request.resource.data.phone is string && request.resource.data.phone.size() <= 40)) &&
+        (!('id_number' in request.resource.data) ||
+          (request.resource.data.id_number is string && request.resource.data.id_number.size() <= 20)) &&
+        (!('address' in request.resource.data) ||
+          (request.resource.data.address is string && request.resource.data.address.size() <= 200)) &&
+        (!('license_number' in request.resource.data) ||
+          (request.resource.data.license_number is string && request.resource.data.license_number.size() <= 30)) &&
+        (!('birth_date' in request.resource.data) ||
+          (request.resource.data.birth_date is string && request.resource.data.birth_date.size() <= 10)) &&
+        (!('id_issue_date' in request.resource.data) ||
+          (request.resource.data.id_issue_date is string && request.resource.data.id_issue_date.size() <= 10)) &&
+        (!('dataAuthorizationVersion' in request.resource.data) ||
+          (request.resource.data.dataAuthorizationVersion is string && request.resource.data.dataAuthorizationVersion.size() <= 10)));
+      // El postulante solo edita sus datos personales y solo mientras la
+      // postulación sigue pendiente. Nunca puede tocar status ni los campos
+      // de verificación: esos quedan exclusivamente para el admin.
+      allow update: if isAdmin() ||
+        (isSignedIn() && resource.data.user_id == request.auth.uid &&
+          resource.data.status == 'pending' &&
+          request.resource.data.status == 'pending' &&
+          request.resource.data.verificationStatus == resource.data.verificationStatus &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'full_name', 'email', 'phone', 'id_number',
+            'vehicle_type', 'plate', 'brand', 'model', 'color',
+            'birth_date', 'id_issue_date', 'address', 'license_number'
+          ]));
       allow delete: if isAdmin();
     }
 
@@ -132,8 +177,12 @@ service cloud.firestore {
       allow read: if isSignedIn() && (
         resource.data.passenger_id == request.auth.uid ||
         resource.data.driver_id == request.auth.uid ||
-        (resource.data.status in ['pending', 'negotiating'] && resource.data.driver_id == null) ||
-        isAdmin()
+        isAdmin() ||
+        // Conductor: puede ver el feed de viajes pendientes o en
+        // negociación sin asignar (driver_id == null).
+        (request.auth.token.role == 'driver' &&
+         resource.data.driver_id == null &&
+         resource.data.status in ['pending', 'negotiating'])
       );
 
       // Helper: validación base de campos inmutables que nadie (excepto admin) puede tocar
@@ -213,12 +262,15 @@ service cloud.firestore {
           request.resource.data.status in [
             'inProgress', 'started', 'active', 'completed', 'cancelled'
           ]) ||
-        // Asignación simple: conductor se asigna un trip pendiente sin driver (sin negociación)
+        // Asignación directa: conductor acepta un trip pendiente sin asignar
         (isSignedIn() &&
+          resource.data.driver_id == null &&
+          resource.data.status == 'pending' &&
           request.resource.data.driver_id == request.auth.uid &&
-          resource.data.status == 'pending' && resource.data.driver_id == null &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['driver_id', 'status']) &&
-          request.resource.data.status == 'accepted');
+          request.resource.data.status == 'accepted' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'driver_id', 'status', 'accepted_at'
+          ]));
       allow delete: if isSuperAdmin();
     }
 

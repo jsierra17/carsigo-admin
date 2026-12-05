@@ -378,6 +378,75 @@ export const solicitudesService = {
   },
 }
 
+// ── Verificación manual de conductores (driver_applications) ──────────────
+// Identidad y antecedentes se verifican MANUALMENTE en las páginas públicas
+// del Estado colombiano (ver docs/PROCESO_VERIFICACION_MANUAL.md). Aquí solo
+// se registra la decisión del administrador.
+
+export const verificacionesService = {
+  /**
+   * Postulaciones pendientes de verificación. Se filtra por `status`
+   * (campo histórico) para incluir también documentos antiguos sin
+   * `verificationStatus`; en la vista se muestra el estado efectivo.
+   */
+  listPending() {
+    return fetchDocs('driver_applications', {
+      where: [['status', 'pending']],
+      orderBy: [['created_at', 'desc']],
+    })
+  },
+
+  /**
+   * Aprueba: marca verificationStatus='verified', status='approved',
+   * guarda verifiedBy/verifiedAt, activa el rol driver y crea driver_profiles
+   * (mismo efecto que solicitudesService.review).
+   * @param {string} id id de la postulación
+   * @param {string} admin identificación del admin (nombre + uid)
+   */
+  async approve(id, admin) {
+    const app = await fetchDoc('driver_applications', id)
+    if (!app) throw new Error('Solicitud no encontrada')
+
+    await updateDocById('driver_applications', id, {
+      status: 'approved',
+      verificationStatus: 'verified',
+      verificationNotes: '',
+      verifiedAt: serverTimestamp(),
+      verifiedBy: admin,
+      reviewed_at: new Date().toISOString(),
+    })
+
+    await updateDocById('users', app.user_id, { role: 'driver' })
+    await setDocWithId('driver_profiles', app.user_id, {
+      user_id: app.user_id,
+      full_name: app.full_name || '',
+      vehicle_type: app.vehicle_type,
+      plate: app.plate,
+      brand: app.brand || '',
+      model: app.model || '',
+      color: app.color || '',
+      status: 'active',
+    })
+  },
+
+  /**
+   * Rechaza con motivo obligatorio (se muestra al conductor en su pantalla
+   * de estado). No toca el rol del usuario.
+   */
+  async reject(id, notes, admin) {
+    const reason = (notes || '').trim()
+    if (!reason) throw new Error('Escribe el motivo del rechazo')
+    await updateDocById('driver_applications', id, {
+      status: 'rejected',
+      verificationStatus: 'rejected',
+      verificationNotes: reason,
+      verifiedAt: serverTimestamp(),
+      verifiedBy: admin,
+      reviewed_at: new Date().toISOString(),
+    })
+  },
+}
+
 // ── Conductores (driver_profiles + users) ─────────────────────────────────
 
 export const conductoresService = {

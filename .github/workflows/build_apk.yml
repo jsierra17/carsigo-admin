@@ -70,8 +70,8 @@ jobs:
       - name: Flutter pub get
         run: flutter pub get
 
-      - name: Build release APK
-        run: flutter build apk --release --tree-shake-icons
+      - name: Build release APK (64-bit only: arm64-v8a)
+        run: flutter build apk --release --tree-shake-icons --target-platform=android-arm64
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

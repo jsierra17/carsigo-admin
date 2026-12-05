@@ -1,11 +1,13 @@
-﻿import 'dart:io';
-
+﻿import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
+import '../data/public_urls.dart';
 import '../models/user_profile.dart';
 import '../providers/auth_provider.dart';
 import '../theme/carsigo_theme.dart';
+import 'driver/verification_status_screen.dart';
 
 
 class ProfileScreen extends ConsumerWidget {
@@ -83,8 +85,9 @@ class _ProfileContent extends ConsumerWidget {
             _InfoRow(icon: Icons.person, label: 'Rol', value: roleLabel),
           ]),
         ),
+        const SizedBox(height: 20),
+        _VerificationEntry(profile: profile),
         if (profile.role != UserRole.driver && profile.role != UserRole.admin) ...[
-          const SizedBox(height: 20),
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
@@ -151,9 +154,14 @@ class _ProfileContent extends ConsumerWidget {
     if (submitted == true && context.mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: const Text('Solicitud enviada. El panel la revisará para '
-              'activarte como conductor.'),
+          content: const Text('Solicitud enviada. Un administrador verificará '
+              'tu identidad y antecedentes manualmente.'),
           backgroundColor: p.green,
+        ),
+      );
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => const VerificationStatusScreen(),
         ),
       );
     }
@@ -176,10 +184,28 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
   final _modelCtrl = TextEditingController();
   final _colorCtrl = TextEditingController();
   final _idCtrl = TextEditingController();
+  final _addressCtrl = TextEditingController();
+  final _licenseCtrl = TextEditingController();
   String _vehicleType = 'moto';
   bool _sending = false;
-  final Map<String, File> _photos = {};
-  final _picker = ImagePicker();
+
+  // Identity text fields (manual verification by an administrator).
+  DateTime? _birthDate;
+  DateTime? _idIssueDate;
+
+  // Mandatory legal authorization (Ley 1581 de 2012).
+  bool _authorizationAccepted = false;
+  late final TapGestureRecognizer _privacyRecognizer;
+
+  @override
+  void initState() {
+    super.initState();
+    _privacyRecognizer = TapGestureRecognizer()
+      ..onTap = () => launchUrl(
+            Uri.parse(kPrivacyPolicyUrl),
+            mode: LaunchMode.externalApplication,
+          );
+  }
 
   @override
   void dispose() {
@@ -188,17 +214,36 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
     _modelCtrl.dispose();
     _colorCtrl.dispose();
     _idCtrl.dispose();
+    _addressCtrl.dispose();
+    _licenseCtrl.dispose();
+    _privacyRecognizer.dispose();
     super.dispose();
   }
 
-  Future<void> _takePhoto(String tipo) async {
-    final shot = await _picker.pickImage(
-      source: ImageSource.camera,
-      maxWidth: 1600,
-      imageQuality: 82,
+  String _fmtDate(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-'
+      '${d.month.toString().padLeft(2, '0')}-'
+      '${d.day.toString().padLeft(2, '0')}';
+
+  Future<void> _pickDate({required bool isBirth}) async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: isBirth
+          ? (_birthDate ?? DateTime(now.year - 25))
+          : (_idIssueDate ?? now),
+      firstDate: DateTime(1940),
+      lastDate: now,
+      helpText: isBirth ? 'Fecha de nacimiento' : 'Fecha de expedición de la cédula',
     );
-    if (shot == null) return;
-    setState(() => _photos[tipo] = File(shot.path));
+    if (picked == null) return;
+    setState(() {
+      if (isBirth) {
+        _birthDate = picked;
+      } else {
+        _idIssueDate = picked;
+      }
+    });
   }
 
   Future<void> _submit() async {
@@ -207,30 +252,21 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
     final model = _modelCtrl.text.trim();
     final color = _colorCtrl.text.trim();
     final idNumber = _idCtrl.text.trim();
-    final isMoto = _vehicleType == 'moto';
+    final address = _addressCtrl.text.trim();
+    final license = _licenseCtrl.text.trim();
 
     String? firstMissing;
     if (idNumber.length < 5) firstMissing = 'Escribe el número de tu cédula';
+    if (_birthDate == null) firstMissing = 'Selecciona tu fecha de nacimiento';
+    if (_idIssueDate == null) firstMissing = 'Selecciona la fecha de expedición de tu cédula';
+    if (address.isEmpty) firstMissing = 'Escribe tu dirección de residencia';
+    if (license.isEmpty) firstMissing = 'Escribe el número de tu licencia de conducción';
     if (plate.length < 3) firstMissing = 'Escribe la placa de tu vehículo';
     if (brand.isEmpty) firstMissing = 'Escribe la marca de tu vehículo';
     if (model.isEmpty) firstMissing = 'Escribe el modelo de tu vehículo';
     if (color.isEmpty) firstMissing = 'Escribe el color de tu vehículo';
-    if (firstMissing == null) {
-      const required = ['cedula_frente', 'cedula_reverso', 'propiedad', 'seguro', 'licencia'];
-      const labels = {
-        'cedula_frente': 'cédula (frente)',
-        'cedula_reverso': 'cédula (reverso)',
-        'propiedad': 'tarjeta de propiedad',
-        'seguro': 'seguro del vehículo',
-        'licencia': 'licencia de conducción',
-        'soat': 'SOAT',
-      };
-      final missing = required.where((k) => !_photos.containsKey(k)).toList();
-      if (!isMoto && !_photos.containsKey('soat')) missing.add('soat');
-      if (missing.isNotEmpty) {
-        firstMissing =
-            'Falta la foto de: ${missing.map((k) => labels[k]).join(', ')}';
-      }
+    if (!_authorizationAccepted) {
+      firstMissing = 'Debes aceptar la autorización de tratamiento de datos';
     }
     if (firstMissing != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -245,25 +281,6 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
     var ok = false;
     if (user != null) {
       try {
-        final cedulaFrenteUrl = await authService.uploadDriverDocument(
-          userId: user.uid, tipo: 'cedula_frente',
-          filePath: _photos['cedula_frente']!.path);
-        final cedulaReversoUrl = await authService.uploadDriverDocument(
-          userId: user.uid, tipo: 'cedula_reverso',
-          filePath: _photos['cedula_reverso']!.path);
-        final propiedadUrl = await authService.uploadDriverDocument(
-          userId: user.uid, tipo: 'propiedad',
-          filePath: _photos['propiedad']!.path);
-        final seguroUrl = await authService.uploadDriverDocument(
-          userId: user.uid, tipo: 'seguro', filePath: _photos['seguro']!.path);
-        final licenciaUrl = await authService.uploadDriverDocument(
-          userId: user.uid, tipo: 'licencia',
-          filePath: _photos['licencia']!.path);
-        var soatUrl = '';
-        if (_photos.containsKey('soat')) {
-          soatUrl = await authService.uploadDriverDocument(
-            userId: user.uid, tipo: 'soat', filePath: _photos['soat']!.path);
-        }
         await authService.createDriverApplication(
           userId: user.uid,
           fullName: widget.profile.displayName,
@@ -275,12 +292,10 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
           brand: brand,
           model: model,
           color: color,
-          cedulaFrenteUrl: cedulaFrenteUrl,
-          cedulaReversoUrl: cedulaReversoUrl,
-          propiedadUrl: propiedadUrl,
-          seguroUrl: seguroUrl,
-          licenciaUrl: licenciaUrl,
-          soatUrl: soatUrl,
+          birthDate: _fmtDate(_birthDate!),
+          idIssueDate: _fmtDate(_idIssueDate!),
+          address: address,
+          licenseNumber: license,
         );
         ok = true;
       } catch (e) {
@@ -312,10 +327,10 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
               textAlign: TextAlign.center,
               style: TextStyle(fontFamily: 'Poppins', fontSize: 18, fontWeight: FontWeight.w800, color: p.textPrimary),
             ),
-            SizedBox(height: 6),
+            const SizedBox(height: 6),
             Text(
-              'Completa tus datos y toma cada foto con la cámara. '
-              'El administrador revisa y aprueba la solicitud.',
+              'Completa tus datos de texto. Un administrador verificará tu '
+              'identidad y antecedentes manualmente antes de activarte.',
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 12, color: p.textMuted, height: 1.4),
             ),
@@ -334,6 +349,28 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
               controller: _idCtrl,
               keyboardType: TextInputType.number,
               decoration: _fieldDecoration('Número de cédula', Icons.badge_outlined),
+            ),
+            const SizedBox(height: 14),
+            _dateField(
+              label: 'Fecha de nacimiento',
+              value: _birthDate,
+              onTap: () => _pickDate(isBirth: true),
+            ),
+            const SizedBox(height: 14),
+            _dateField(
+              label: 'Fecha de expedición de la cédula',
+              value: _idIssueDate,
+              onTap: () => _pickDate(isBirth: false),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _addressCtrl,
+              decoration: _fieldDecoration('Dirección de residencia', Icons.home_outlined),
+            ),
+            const SizedBox(height: 14),
+            TextField(
+              controller: _licenseCtrl,
+              decoration: _fieldDecoration('Número de licencia de conducción', Icons.card_membership_outlined),
             ),
             const SizedBox(height: 14),
             TextField(
@@ -357,29 +394,51 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
               controller: _colorCtrl,
               decoration: _fieldDecoration('Color', Icons.palette_outlined),
             ),
-            const SizedBox(height: 22),
-            Text(
-              'Documentos (foto en vivo)',
-              style: TextStyle(fontWeight: FontWeight.w800, color: p.textPrimary, fontSize: 14),
+            const SizedBox(height: 20),
+            // Mandatory legal authorization with a link to the public policy.
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Checkbox(
+                  value: _authorizationAccepted,
+                  activeColor: p.green,
+                  onChanged: _sending
+                      ? null
+                      : (v) => setState(() => _authorizationAccepted = v ?? false),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text.rich(
+                      TextSpan(
+                        style: TextStyle(fontSize: 11.5, color: p.textSecondary, height: 1.45),
+                        children: [
+                          const TextSpan(
+                            text:
+                                'Autorizo a CarSiGo a consultar mis datos de identidad y '
+                                'antecedentes en las bases de datos públicas del Estado '
+                                'colombiano (Registraduría, Policía Nacional, Procuraduría y '
+                                'Contraloría) para verificar mi idoneidad como conductor. '
+                                'He leído y acepto la ',
+                          ),
+                          TextSpan(
+                            text: 'Política de Privacidad',
+                            style: TextStyle(
+                              color: p.cyan,
+                              fontWeight: FontWeight.w700,
+                              decoration: TextDecoration.underline,
+                            ),
+                            recognizer: _privacyRecognizer,
+                          ),
+                          const TextSpan(text: '.'),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Las fotos se toman con la cámara del teléfono, nunca desde la galería.',
-              style: TextStyle(fontSize: 11, color: p.textMuted, height: 1.4),
-            ),
-            const SizedBox(height: 12),
-            _photoButton('cedula_frente', 'Cédula (frente)'),
-            const SizedBox(height: 10),
-            _photoButton('cedula_reverso', 'Cédula (reverso)'),
-            const SizedBox(height: 10),
-            _photoButton('propiedad', 'Tarjeta de propiedad'),
-            const SizedBox(height: 10),
-            _photoButton('seguro', 'Seguro del vehículo'),
-            const SizedBox(height: 10),
-            _photoButton('licencia', 'Licencia de conducción'),
-            const SizedBox(height: 10),
-            _photoButton('soat', _vehicleType == 'moto' ? 'SOAT (opcional)' : 'SOAT'),
-            const SizedBox(height: 22),
+            const SizedBox(height: 20),
             SizedBox(
               height: 50,
               child: FilledButton.icon(
@@ -402,20 +461,24 @@ class _DriverRequestSheetState extends ConsumerState<_DriverRequestSheet> {
     );
   }
 
-  Widget _photoButton(String tipo, String label) {
-    final file = _photos[tipo];
-    return OutlinedButton.icon(
-      onPressed: _sending ? null : () => _takePhoto(tipo),
-      style: OutlinedButton.styleFrom(
-        foregroundColor: file != null ? p.green : p.textMuted,
-        side: BorderSide(color: file != null ? p.green : p.border),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+  Widget _dateField({
+    required String label,
+    required DateTime? value,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: _sending ? null : onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: InputDecorator(
+        decoration: _fieldDecoration(label, Icons.event_outlined),
+        child: Text(
+          value == null ? 'Seleccionar fecha' : _fmtDate(value),
+          style: TextStyle(
+            fontSize: 14,
+            color: value == null ? p.textMuted : p.textPrimary,
+          ),
+        ),
       ),
-      icon: file != null
-          ? const Icon(Icons.check_circle, size: 18)
-          : const Icon(Icons.photo_camera_outlined, size: 18),
-      label: Text(file != null ? '$label ✓' : label),
     );
   }
 
@@ -447,5 +510,63 @@ class _InfoRow extends StatelessWidget {
         Text(value, style: TextStyle(color: p.textPrimary, fontSize: 14, fontWeight: FontWeight.w600)),
       ])),
     ]);
+  }
+}
+
+/// Entry point to the verification status screen. Visible for drivers and
+/// for any user who already submitted a driver application.
+class _VerificationEntry extends StatelessWidget {
+  final UserProfile profile;
+  const _VerificationEntry({required this.profile});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    if (profile.role == UserRole.driver) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 20),
+        child: _button(context, p),
+      );
+    }
+    return FutureBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      future: FirebaseFirestore.instance
+          .collection('driver_applications')
+          .where('user_id', isEqualTo: profile.id)
+          .orderBy('created_at', descending: true)
+          .limit(1)
+          .get(),
+      builder: (context, snap) {
+        final hasApplication =
+            snap.hasData && snap.data!.docs.isNotEmpty;
+        if (!hasApplication) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 20),
+          child: _button(context, p),
+        );
+      },
+    );
+  }
+
+  Widget _button(BuildContext context, CarSiGoPalette p) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        onPressed: () => Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => const VerificationStatusScreen(),
+          ),
+        ),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: p.cyan,
+          side: BorderSide(color: p.cyan, width: 1.5),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+        ),
+        icon: const Icon(Icons.verified_user_outlined, size: 20),
+        label: const Text('Estado de verificación'),
+      ),
+    );
   }
 }

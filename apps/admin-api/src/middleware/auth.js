@@ -76,3 +76,22 @@ export function requireAdmin(req, res, next) {
   }
   next()
 }
+
+/**
+ * Exige que el rol del usuario esté en la lista de roles permitidos.
+ * Útil para endpoints que deben ser accesibles por múltiples roles (ej. driver y passenger).
+ */
+export function requireRoles(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'No autenticado' })
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({
+        error: 'Acceso denegado',
+        detail: `Se requiere uno de los roles: ${allowedRoles.join(', ')} y el token actual tiene "${req.user.role ?? 'sin rol'}"`,
+      })
+    }
+    next()
+  }
+}
