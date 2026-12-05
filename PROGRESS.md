@@ -230,3 +230,27 @@
 - Aún no existe un conductor real (con `location` dentro del polígono de El Carmen) para validar end-to-end; solo el perfil de prueba `_init` y `TEST-001`. Pendiente crear un conductor de prueba con ubicación en el polígono antes de probar en dispositivo real.
 
 ---
+
+## 2026-12-05 (Sesión final: APK 64-bit arm64, build exitoso)
+
+**Completado:**
+- **Build local**: `apps/mobile/build/app/outputs/flutter-apk/app-release.apk` = **28.4 MB** (arm64-v8a solo, minSdk 24 / Android 7+, tree-shake icons)
+- **Minify/R8 desactivado**: el build crashaba con `OutOfMemoryError: Java heap space` en esta VM (JVM -Xmx1536m → -Xmx1024m, isMinifyEnabled=false, isShrinkResources=false). El APK sin minificación sigue por debajo de 50 MB.
+- **Asset cleanup**: eliminados `assets/sub1.png`, `assets/sub3.png` (-2.48 MB).
+- **Workflow CI**: `.github/workflows/build_apk.yml` ahora ejecuta `flutter build apk --release --tree-shake-icons --target-platform=android-arm64`.
+- **Firebase rules**: conductor puede leer viajes `pending`/`negotiating` sin asignar (`role == 'driver' && driver_id == null`); aceptación directa del conductor corregida.
+- **place_search_screen.dart**: validación contra polígonos reales de Firestore (El Carmen de Bolívar, 1512 pts) + zonas de zona habilitada.
+- **Validaciones**: `flutter analyze --no-fatal-infos` — no issues found; `npm run build` admin-web OK.
+
+**Pendiente (para próxima sesión):**
+- CR-001: verificación desarrollador Play Console
+- CR-002: tarifa AB 1043
+- CR-003: trader status
+- HI-001..HI-005, etc.
+
+**Problemas conocidos:**
+- `app-store-compliance guard` BLOCKED (manual Play Console)
+- No se ha hecho `firebase deploy` (local only)
+- Aún no hay un conductor real (location dentro del polígono) para validar end-to-end.
+
+---
