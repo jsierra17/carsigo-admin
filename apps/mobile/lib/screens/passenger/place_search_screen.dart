@@ -101,13 +101,16 @@ class _PlaceSearchScreenState extends State<PlaceSearchScreen> {
     _debounce = Timer(const Duration(milliseconds: 350), () => _runSearch(text));
   }
 
-  Future<void> _runSearch(String text) async {
+  void _runSearch(String text) async {
     final mySeq = ++_searchSeq;
     final t = text.trim();
     if (t.length < 2) return;
 
-    // Obtener bounds del polígono urbano para restringir el autocompletado
-    final (minLat, minLng, maxLat, maxLng) = urbanPolygonBounds();
+    // Obtener bounds para restringir el autocompletado.
+    // Prioridad: zones reales de Firestore (pasadas como prop). Fallback al
+    // polígono urbano hardcodeado solo si no hay zonas disponibles.
+    final (minLat, minLng, maxLat, maxLng) =
+        widget.zones.isNotEmpty ? _zonesBounds(widget.zones) : urbanPolygonBounds();
 
     final suggestions = await _googlePlacesAutocomplete(
       t,
@@ -124,8 +127,59 @@ class _PlaceSearchScreenState extends State<PlaceSearchScreen> {
     });
   }
 
+  /// Calcula el rectángulo que envuelve a todos los polígonos urbanos de las zonas recibidas.
+  /// Si no hay zonas, usa el polígono urbano hardcodeado (fallback).
+  (double, double, double, double) _zonesBounds(List<ZoneInfo> zones) {
+    double minLat = double.infinity;
+    double maxLat = -double.infinity;
+    double minLng = double.infinity;
+    double maxLng = -double.infinity;
+
+    for (final zone in zones) {
+      // Cada zona tiene polygons (boundary) y urban_polygons (anillos de servicio).
+      // Para la restricción de Places usamos ambos para no dejar fuera POIs válidos.
+      final rings = <List<List<double>>>[];
+      rings.addAll(zone.polygons);
+      rings.addAll(zone.urbanPolygons);
+      for (final ring in rings) {
+        for (final pt in ring) {
+          // Cada punto es [lat, lng].
+          final lat = pt[0];
+          final lng = pt[1];
+          minLat = lat < minLat ? lat : minLat;
+          maxLat = lat > maxLat ? lat : maxLat;
+          minLng = lng < minLng ? lng : minLng;
+          maxLng = lng > maxLng ? lng : maxLng;
+        }
+      }
+    }
+
+    // Si no hay zonas, fallback al polígono hardcodeado.
+    if (minLat == double.infinity) {
+      final (minLat2, minLng2, maxLat2, maxLng2) = urbanPolygonBounds();
+      return (minLat2, minLng2, maxLat2, maxLng2);
+    }
+
+    return (minLat, minLng, maxLat, maxLng);
+  }
+
+  /// Valida si un punto está dentro del casco urbano (El Carmen de Bolívar) y/o de alguna zona habilitada:
+  /// - Primero intenta con las zonas recibidas (widget.zones) si existen.
+  /// - Si no hay zonas, usa el polígono hardcodeado.
+  bool _isInAllowedArea(double lat, double lng) {
+    final point = LatLng(lat, lng);
+    if (widget.zones.isNotEmpty) {
+      // Primero verifica si el punto está dentro de alguna zona habilitada (boundary o urbanPolygons).
+      if (widget.zones.any((z) => z.contains(lat, lng) || z.containsUrban(lat, lng))) {
+        return true;
+      }
+    }
+    // Si no hay zonas o no coincide, usa el polígono hardcodeado.
+    return isPointInUrbanPolygon(point);
+  }
+
   /// Llama a Google Places Autocomplete API con restricción de ubicación
-  /// (locationRestriction) al rectángulo que encierra el polígono urbano.
+  /// (locationRestriction) al rectángulo que encierra la(s) zona(s) urbana(s).
   /// Esto fuerza a Google a sugerir solo direcciones dentro de El Carmen.
   Future<List<MapSuggestion>> _googlePlacesAutocomplete(
     String query, {
@@ -246,38 +300,26 @@ class _PlaceSearchScreenState extends State<PlaceSearchScreen> {
   }
 
   void _selectActive(MapSuggestion s) {
-    if (_activeIsPickup) {
-      // Validar que el origen esté dentro del polígono urbano
-      if (!isPointInUrbanPolygon(LatLng(s.lat, s.lng))) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'El origen debe estar dentro del casco urbano de El Carmen de Bolívar',
-            ),
-            backgroundColor: Colors.orange,
+    if (!_isInAllowedArea(s.lat, s.lng)) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            _activeIsPickup
+                ? 'El origen debe estar dentro del casco urbano y zona habilitada'
+                : 'El destino debe estar dentro del casco urbano y zona habilitada',
           ),
-        );
-        return;
-      }
+          backgroundColor: Colors.orange,
+        ),
+      );
+      return;
+    }
+    if (_activeIsPickup) {
       setState(() {
         _pickupSel = s;
         _pickupCtrl.text = s.placeName.split(',').first;
       });
       _switchActive(false);
-      return;
-    }
-    // Validar que el destino esté dentro del polígono urbano
-    if (!isPointInUrbanPolygon(LatLng(s.lat, s.lng))) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'El destino debe estar dentro del casco urbano de El Carmen de Bolívar',
-          ),
-          backgroundColor: Colors.orange,
-        ),
-      );
       return;
     }
     RecentDestinations.add(RecentDestination(

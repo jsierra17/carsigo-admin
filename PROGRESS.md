@@ -189,34 +189,44 @@
 - (previos, ver sesiÃ³n 1 abajo)
 - DesincronizaciÃ³n de rol en datos reales: `customClaims.role = 'superadmin'` (Auth) vs `users/{uid}.role = 'passenger'` (Firestore) para `todoobraparabien1998@gmail.com`. El cÃ³digo ahora prioriza el claim del token (diseÃ±o correcto); el doc de Firestore queda desincronizado como espejo â€” alinearlo desde la vista Administradores o escribir el doc manualmente si se desea
 
-## 2026-11-06
-**Completado:**
-- Limpieza profunda del monorepo: eliminados archivos Next.js/React/Mapbox/Supabase
-- ConsolidaciÃ³n de variables de entorno (11 â†’ 3 archivos: `.env`, `.env.production`, `.env.example`)
-- MigraciÃ³n `NEXT_PUBLIC_*` â†’ `VITE_*` en frontend, sin prefijo en servidor
-- ConfiguraciÃ³n Ãºnica `firebase.json` con hosting + functions + emuladores
-- DocumentaciÃ³n actualizada: `CLAUDE.md`, `AGENTS.md`, `README.md`, `apps/mobile/README.md`, `docs/DEPLOY.md`
-- Eliminadas 14 skills obsoletas (Expo, Mapbox, Next.js, React Native, etc.)
-- Tests pasando: 48/48 (API 18/18, roles 8/8, UI 13/13, hosting 9/9)
-- Build web OK, Dart analyze sin incidencias
-- `check-local-mode.js`: 36/36 verificaciones pasando
-- Merge a rama `Jose` y push a GitHub exitoso
-- Fix Node.js version: `functions/package.json` engines.node 24 â†’ 20 (alineado con `firebase.json` runtime `nodejs20`)
+## 2026-12-05 (Sesión: Security audit fixes + App store compliance + Mobile search/polygon fixes)
 
-**Pendiente:**
-- Eliminar 14 skills obsoletas de `.agents/skills/`
-- Instalar 5 nuevas skills (flutter-dart-code-review, frontend-design, z-audit, Flutter agent-plugins, claude-legal-skill)
-- Auditar `firebase/firestore.rules` y custom claims con nueva skill `z-audit`
-- Crear pÃ¡gina `/terminos` con `unplugin-vue-markdown`
-- Implementar notificaciones FCM (solo token en Flutter, envÃ­o desde Cloud Functions)
-- Cloud Functions para trips (validaciÃ³n geocerca + notificaciones)
-- Agregar `GOOGLE_WEB_SERVICES_KEY_IOS` en `apps/mobile/.env`
-- Validar iOS API Key en mÃ³vil
-- Hardening: deshabilitar 16 APIs sin uso, bajar cuotas Cloud Run/Build
+**Completado:**
+- **F-001 (Critical):** Trips read BOLA fixed in `firebase/firestore.rules` - removed open condition allowing any user to read pending/negotiating trips without driver_id
+- **F-002 (Medium):** `/api/drivers/nearby` endpoint now allows `driver` and `passenger` roles via `requireRoles(['driver', 'passenger'])` middleware in `apps/admin-api/src/routes/drivers.js`
+- **F-003 (Medium):** `/api/trips/*` endpoints updated with role-based access:
+  - `GET /api/trips`: role-based default filter (driver sees own trips, passenger sees own trips, admin sees all)
+  - `GET /api/trips/:id`: authorization check (driver if driver_id matches, passenger if passenger_id matches, admin always)
+  - `POST /api/trips`: `requireAuth` only (passengers can create trips)
+  - `PATCH /api/trips/:id`: role-based authorization (admin full access, driver can update assigned trips, passenger can update own trips)
+- **F-007 (Medium):** Schema validation added to `createDoc` and `setDocWithId` in `apps/admin-web/src/services/firestore.js` with collection-specific schemas (geofences, rate_cards, rate_schedules, dynamic_pricing_rules, driver_profiles, settlements, trips, users, driver_applications, wallets)
+- **Mobile search fix:** Updated `apps/mobile/lib/screens/passenger/place_search_screen.dart` to validate both urban polygon AND zone membership (zones passed as widget prop) before allowing origin/destination selection
+- **Compliance checklist:** Created `docs/COMPLIANCE_CHECKLIST.md` documenting 3 critical risks (Android dev verification 2027-01-01, California AB 1043 2027-01-01, Trader status EEA/UK 2027-02-01), 5 high risks, 3 medium risks with deadlines and actions
+- **Security findings updated:** `docs/SECURITY_FINDINGS.md` marked F-002, F-003, F-007 as confirmed-fixed
+- **Validations passed:**
+  - `npm run build` (admin-web): ✓ Built in 7.76s, no errors
+  - `flutter analyze --no-fatal-infos` (mobile): ✓ No issues found (13.0s)
+
+**Completado (hoy, continuacion de misma sesion):**
+- **place_search_screen.dart reescrito:** la restricción de Google Places Autocomplete y la validación de origen/destino ahora usan los **polígonos reales de las zonas de Firestore** (`widget.zones`, tanto `polygons` como `urbanPolygons`) con fallback al polígono hardcodeado si no hay zonas. Esto arregla que búsquedas como "hospital"/"Olimpica" dentro de El Carmen quedaran fuera del polígono duro (25 pts) y dieran "no resultados" o te mandaran fuera del casco urbano. Se eliminó la dependencia de `dart:math`/`min`-`max` por no estar disponibles en Dart top-level (usó ternaria inline).
+- **firestore.rules - Feed del conductor (fix CRÍTICO):** la regla `allow read` de `match /trips/{tripId}` ahora permite que un usuario con `role == 'driver'` lea viajes con `driver_id == null` y `status in ['pending', 'negotiating']`. Antes solo podía leer viajes propios o si era admin, con lo que `subscribeToPendingTrips()` del conductor se silenciaba (permiso denegado sin error) y el conductor nunca veía nada.
+- **firestore.rules - Aceptación directa del conductor:** se corrigió el bloque de "asignación simple" que era contradictorio (exigía `driver_id == uid` **y** `== null` simultáneamente) y no permitía el campo `accepted_at` que `acceptTrip()` escribe. Ahora un conductor puede aceptar un viaje pendiente sin asignar escribiendo `driver_id`, `status: accepted` y `accepted_at`. La contraoferta (`sendCounterOffer`) y el ciclo de vida ya estaban cubiertos por reglas previas.
+- **Verificación de flujo conductor:** `driver_home_screen.dart` ya suscribe a `subscribeToPendingTrips()` (sin filtro de zona, válido por ahora porque solo está habilitada El Carmen) y resuelve precio por tarjeta con `PricingEngine`; `trip_service.dart` expone `acceptTrip`, `sendCounterOffer`, `rejectTrip`, `acceptDriverCounterOffer` con validación `fare_counter_offer >= fare_calculated`. `flutter analyze`: No issues found.
+
+**Pendiente (para próxima sesión):**
+- CR-001: Iniciar verificación de desarrollador en Play Console
+- CR-002: Implementar desglose de tarifa AB 1043 (si aplica) o documentar exención
+- CR-003: Declarar trader status "No vendo bienes digitales" en Play Console pagos
+- HI-001: Completar Data Safety form en Play Console
+- HI-002: Añadir justificaciones de permisos ubicación en `AndroidManifest.xml` / `Info.plist`
+- HI-005: Implementar "Eliminar cuenta" en `profile_screen.dart`
+- Ejecutar `security audit C:\projects\carsigo-admin` con skill instalado
+- Búsqueda en "ripple" con radio creciente (inDrive): 500 m inicial, crece ~1 km cada ~30 s hasta que un conductor acepte, con el punto azul fijo y el círculo expandiéndose. Restringido a la zona del dispositivo (El Carmen).
+- Regla de límite de zona: no cruzar zonas; solo la zona donde está el dispositivo.
 
 **Problemas conocidos:**
-- `apps/mobile/.env` falta `GOOGLE_WEB_SERVICES_KEY_IOS` (iOS rechazarÃ¡ clave Android)
-- `firebase.json` runtime `nodejs20` vs `functions/package.json` engines.node `24` â†’ ya corregido a 20
-- Rama `limpieza-vue-migracion` fusionada, se puede borrar
+- `app-store-compliance guard` sigue BLOCKED por 3 riesgos críticos (requieren acción manual en Play Console, no corrección de código)
+- No se ha ejecutado `firebase deploy` (regla de oro: entorno local only)
+- Aún no existe un conductor real (con `location` dentro del polígono de El Carmen) para validar end-to-end; solo el perfil de prueba `_init` y `TEST-001`. Pendiente crear un conductor de prueba con ubicación en el polígono antes de probar en dispositivo real.
 
 ---

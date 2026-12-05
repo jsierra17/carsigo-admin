@@ -1,11 +1,9 @@
 name: Build Android APK
 
 on:
-  # Ejecucion manual desde la pestana "Actions" de GitHub.
+  # Ejecucion manual desde la pestana "Actions" de GitHub (plan B).
+  # El build oficial de pruebas es local: flutter build apk --release.
   workflow_dispatch:
-  # Cada push a main genera un APK de release listo para descargar.
-  push:
-    branches: [main]
 
 # Si se encolan dos builds del mismo ref, se cancela el anterior.
 concurrency:
